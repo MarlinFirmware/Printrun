@@ -468,12 +468,18 @@ class printcore():
         self.pauseRelative = self.analyzer.relative
         self.pauseRelativeE = self.analyzer.relative_e
 
-    def resume(self):
+    def resume(self, restore = True):
         """Resumes a paused print.
 
         `printcore` will first attempt to set the position and conditions it
         had when the print was paused and then resume the print right where it
         was.
+
+        Parameters
+        ----------
+        restore : bool, default: True
+            Set to False to send nothing before the next line of the print,
+            for when the firmware has already restored its own state.
 
         Returns
         -------
@@ -482,7 +488,18 @@ class printcore():
 
         """
         if not self.paused: return False
-        # restores the status
+        if restore:
+            self._restore_status()
+
+        self.paused = False
+        self.printing = True
+        self.print_thread = threading.Thread(target = self._print,
+                                             name = 'print thread',
+                                             kwargs = {"resuming": True})
+        self.print_thread.start()
+
+    def _restore_status(self):
+        """Set the position and conditions saved by `pause`"""
         self.send_now("G90")  # go to absolute coordinates
 
         xyFeed = '' if self.xy_feedrate is None else ' F' + str(self.xy_feedrate)
@@ -499,13 +516,6 @@ class printcore():
             self.send_now('M83')
         # reset old feed rate
         self.send_now("G1 F" + str(self.pauseF))
-
-        self.paused = False
-        self.printing = True
-        self.print_thread = threading.Thread(target = self._print,
-                                             name = 'print thread',
-                                             kwargs = {"resuming": True})
-        self.print_thread.start()
 
     def send(self, command, wait = 0):
         """Adds a command to the main queue.
