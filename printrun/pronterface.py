@@ -36,7 +36,7 @@ from printrun.spoolmanager import spoolmanager_gui
 from .gui.utils import get_iconbundle, get_scaled_icon
 from .utils import install_locale, setup_logging, dosify, \
     format_time, format_duration, \
-    hexcolor_to_float, parse_temperature_report, \
+    hexcolor_to_float, parse_host_action, parse_temperature_report, \
     prepare_command, compile_file, write_history_to, read_history_from
 install_locale('pronterface')
 
@@ -160,6 +160,7 @@ class PronterWindow(MainWindow, pronsole.pronsole):
         self.slicep = None
         self.current_pos = [0, 0, 0]
         self.paused = False
+        self.paused_by_firmware = False
         self.uploading = False
         self.sentglines = queue.Queue(0)
         self.cpbuttons = {
@@ -1498,6 +1499,7 @@ Printrun. If not, see <http://www.gnu.org/licenses/>."""
                 self.p.pause()
                 self.p.runSmallScript(self.pauseScript)
             self.paused = True
+            self.paused_by_firmware = False
             # self.p.runSmallScript(self.pauseScript)
             self.extra_print_time += int(time.time() - self.starttime)
             wx.CallAfter(self.pausebtn.SetLabel, _("Resume"))
@@ -1514,6 +1516,54 @@ Printrun. If not, see <http://www.gnu.org/licenses/>."""
                 self.p.resume()
             wx.CallAfter(self.pausebtn.SetLabel, _("&Pause"))
             wx.CallAfter(self.toolbarsizer.Layout)
+
+    def host_pause(self):
+        """Pause as requested by the firmware, unless already paused"""
+        if not self.paused:
+            self.pause()
+
+    def host_resume(self):
+        """Resume as requested by the firmware, unless not paused"""
+        if self.paused:
+            self.pause()
+
+    def host_cancel(self):
+        """Pause as the print was canceled on the printer"""
+        if self.sdprinting:
+            # The SD print is already over, so a late M25 would be a new
+            # pause, which can park the nozzle and wait for the user
+            self.firmware_paused()
+        else:
+            self.host_pause()
+
+    def firmware_paused(self):
+        """The firmware has paused by itself: stop streaming, send nothing"""
+        if self.paused or not (self.sdprinting or self.p.printing):
+            return
+        self.log(_("Print paused at: %s") % format_time(time.time()))
+        if not self.sdprinting:
+            self.p.pause()
+        self.paused = True
+        self.paused_by_firmware = True
+        self.extra_print_time += int(time.time() - self.starttime)
+        wx.CallAfter(self.pausebtn.SetLabel, _("Resume"))
+        wx.CallAfter(self.toolbarsizer.Layout)
+
+    def firmware_resumed(self):
+        """The firmware has resumed by itself: keep streaming, send nothing
+
+        Only ends a pause started by the firmware. For example, a filament
+        change made while the user has the print paused must not restart it.
+        """
+        if not (self.paused and self.paused_by_firmware):
+            return
+        self.paused = False
+        if self.sdprinting:
+            self.startcb(resuming = True)
+        else:
+            self.p.resume(restore = False)
+        wx.CallAfter(self.pausebtn.SetLabel, _("&Pause"))
+        wx.CallAfter(self.toolbarsizer.Layout)
 
     def recover(self, event):
         self.extra_print_time = 0
@@ -2053,32 +2103,28 @@ Printrun. If not, see <http://www.gnu.org/licenses/>."""
         if z is not None: self.current_pos[2] = z
 
     def recvcb_actions(self, l):
+        # This runs in the read thread. The handlers check the current state
+        # themselves, in the GUI thread, as several actions may be waiting.
         if l.startswith("!!"):
-            if not self.paused:
-                wx.CallAfter(self.pause)
+            wx.CallAfter(self.host_pause)
             msg = l.split(" ", 1)
             if len(msg) > 1 and not self.p.loud:
                 self.log(msg[1] + "\n")
             return True
-        elif l.startswith("//"):
-            command = l.split(" ", 1)
-            if len(command) > 1:
-                command = command[1]
-                command = command.split(":")
-                if len(command) == 2 and command[0] == "action":
-                    command = command[1]
-                    self.log(_("Received command %s") % command)
-                    if command in ["pause", "cancel"]:
-                        if not self.paused:
-                            wx.CallAfter(self.pause)
-                        return True
-                    elif command == "resume":
-                        if self.paused:
-                            wx.CallAfter(self.pause)
-                        return True
-                    elif command == "disconnect":
-                        wx.CallAfter(self.disconnect)
-                        return True
+        action = parse_host_action(l)
+        if action:
+            handler = {
+                "pause": self.host_pause,
+                "cancel": self.host_cancel,
+                "resume": self.host_resume,
+                "paused": self.firmware_paused,
+                "resumed": self.firmware_resumed,
+                "disconnect": self.disconnect,
+            }.get(action[0])
+            if handler:
+                self.log(_("Received command %s") % " ".join(action).rstrip())
+                wx.CallAfter(handler)
+                return True
         return False
 
     def recvcb(self, l):

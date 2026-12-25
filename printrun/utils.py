@@ -299,6 +299,19 @@ def parse_temperature_report(report):
     matches = tempreport_exp.findall(report)
     return dict((m[0], (m[1], m[2])) for m in matches)
 
+host_action_exp = re.compile(r"//\s*action:\s*(\S+)\s*(.*)")
+
+def parse_host_action(line):
+    """Split a host action command into its action and the text after it.
+
+    Accepts both "// action:pause" and Marlin's "//action:pause", which may
+    have details after the action, e.g. "//action:pause filament_runout 0".
+
+    Returns None if the line is not a host action command.
+    """
+    match = host_action_exp.match(line)
+    return match.groups() if match else None
+
 def compile_file(filename):
     with open(filename, 'r', encoding='utf-8') as f:
         return compile(f.read(), filename, 'exec')
